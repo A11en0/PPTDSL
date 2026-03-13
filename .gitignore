@@ -48,13 +48,15 @@ dmypy.json
 .DS_Store
 Thumbs.db
 
-# Project specific (ignore generated; keep examples)
+# Project specific (ignore generated; keep example sources)
 *.pptx
 *.json
 *.yaml
 !examples/*.pptx
 !examples/*.json
 !examples/*.yaml
+examples/output.json
+rebuilt.pptx
 
 # Tooling / local
 .omc/

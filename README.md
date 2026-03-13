@@ -116,13 +116,13 @@ builder.build("rebuilt.pptx")
 ## 还原度对比
 
 - 建议使用 `-t`/`template_path` 指定原 PPTX 作为模板，以保留母版与版式
-- 可用脚本对比原始与重建 PPT：`python scripts/compare_pptx.py`（需已生成 `rebuilt.pptx`）
+- 在项目根目录执行 `python scripts/compare_pptx.py` 可对比原始与重建 PPT（需已生成根目录下的 `rebuilt.pptx`）
 
 ## 项目结构
 
 ```
 PPTDSL/
-├── src/pptdsl/
+├── src/pptdsl/          # 核心库
 │   ├── __init__.py
 │   ├── parser/          # PPTX 解析器
 │   ├── builder/         # PPTX 构建器
@@ -131,9 +131,10 @@ PPTDSL/
 │   └── cli.py           # 命令行接口
 ├── scripts/
 │   └── compare_pptx.py  # 原始 vs 重建 PPT 对比
-├── tests/
-├── examples/
-└── docs/
+├── tests/               # 测试
+├── examples/            # 示例（TAPEX.pptx、create_presentation.py）
+├── pyproject.toml
+└── README.md
 ```
 
 ## 开发
