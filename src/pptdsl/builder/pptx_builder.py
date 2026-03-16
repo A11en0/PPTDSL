@@ -12,7 +12,7 @@ import copy
 from pptx import Presentation
 from pptx.util import Inches, Pt, Emu
 from pptx.enum.shapes import MSO_SHAPE_TYPE
-from pptx.enum.text import PP_ALIGN
+from pptx.enum.text import PP_ALIGN, MSO_VERTICAL_ANCHOR
 from pptx.dml.color import RGBColor
 from pptx.enum.dml import MSO_THEME_COLOR
 from pptx.chart.data import CategoryChartData
@@ -49,6 +49,18 @@ def _theme_color_from_string(s: str):
     if "." in name:
         name = name.split(".")[-1]
     return getattr(MSO_THEME_COLOR, name, None)
+
+
+def _vertical_anchor_from_string(s: str):
+    """Map DSL vertical_anchor to MSO_VERTICAL_ANCHOR ('top'|'middle'|'bottom' -> enum)."""
+    if not s:
+        return None
+    key = str(s).strip().lower()
+    return {
+        "top": MSO_VERTICAL_ANCHOR.TOP,
+        "middle": MSO_VERTICAL_ANCHOR.MIDDLE,
+        "bottom": MSO_VERTICAL_ANCHOR.BOTTOM,
+    }.get(key)
 
 
 class PPTXBuilder:
@@ -327,6 +339,13 @@ class PPTXBuilder:
 
         text_frame.word_wrap = text_frame_data.get('word_wrap', True)
 
+        # 垂直对齐（居中 = middle）
+        va = text_frame_data.get('vertical_anchor')
+        if va is not None and str(va).strip():
+            anchor_enum = _vertical_anchor_from_string(str(va))
+            if anchor_enum is not None:
+                text_frame.vertical_anchor = anchor_enum
+
         # Clear existing paragraphs (leaves one empty paragraph behind)
         text_frame.clear()
 
@@ -347,7 +366,8 @@ class PPTXBuilder:
             'right': PP_ALIGN.RIGHT,
             'justify': PP_ALIGN.JUSTIFY,
         }
-        paragraph.alignment = alignment_map.get(para_data.get('alignment', 'left'), PP_ALIGN.LEFT)
+        align_key = str(para_data.get('alignment', 'left')).strip().lower()
+        paragraph.alignment = alignment_map.get(align_key, PP_ALIGN.LEFT)
 
         # Set level
         paragraph.level = para_data.get('level', 0)
@@ -367,24 +387,21 @@ class PPTXBuilder:
         self._fill_paragraph(p, para_data)
 
     def _add_run(self, paragraph: Any, run_data: Dict[str, Any]) -> None:
-        """Add a text run to paragraph."""
+        """Add a text run to paragraph. Set font (including bold) before text so rPr is written correctly."""
         run = paragraph.add_run()
-        run.text = run_data.get('text', '')
-
-        # Apply font
         font_data = run_data.get('font', {})
         font = run.font
+        # 先设置字体，再设置文本，确保 rPr 含 b/i/u 等属性
         font.name = font_data.get('name', 'Calibri')
         font.size = Pt(font_data.get('size', 18.0))
-        font.bold = font_data.get('bold', False)
-        font.italic = font_data.get('italic', False)
-        font.underline = font_data.get('underline', False)
-
+        font.bold = bool(font_data.get('bold', False))
+        font.italic = bool(font_data.get('italic', False))
+        font.underline = bool(font_data.get('underline', False))
         # Apply color
         color_data = font_data.get('color')
         if color_data:
             self._apply_font_color(font, color_data)
-
+        run.text = run_data.get('text', '')
         # Apply hyperlink
         hyperlink = run_data.get('hyperlink')
         if hyperlink:

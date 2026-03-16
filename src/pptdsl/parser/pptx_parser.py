@@ -12,7 +12,7 @@ from io import BytesIO
 
 from pptx import Presentation
 from pptx.util import Pt
-from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
 from pptx.enum.text import PP_ALIGN
 from pptx.enum.dml import MSO_COLOR_TYPE
 from pptx.oxml.ns import qn
@@ -102,7 +102,7 @@ class PPTXParser:
 
         shapes = []
         for shape in slide.shapes:
-            parsed_shape = self._parse_shape(shape)
+            parsed_shape = self._parse_shape(shape, slide=slide)
             if parsed_shape:
                 shapes.append(parsed_shape)
 
@@ -122,6 +122,7 @@ class PPTXParser:
         self,
         shape: Any,
         parent_chOff: Optional[tuple] = None,
+        slide: Any = None,
     ) -> Optional[Union[DSLShape, DSLPicture, DSLTable, DSLChart, DSLGroupShape]]:
         """Parse a shape based on its type.
 
@@ -142,7 +143,7 @@ class PPTXParser:
 
             # Determine shape type and parse accordingly
             if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-                return self._parse_group_shape(shape, position)
+                return self._parse_group_shape(shape, position, slide=slide)
             elif shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
                 return self._parse_picture(shape, position)
             elif shape.shape_type == MSO_SHAPE_TYPE.TABLE:
@@ -150,19 +151,19 @@ class PPTXParser:
             elif shape.shape_type == MSO_SHAPE_TYPE.CHART:
                 return self._parse_chart(shape, position)
             else:
-                return self._parse_basic_shape(shape, position)
+                return self._parse_basic_shape(shape, position, slide=slide)
         except Exception as e:
             # Log error and continue
             print(f"Warning: Failed to parse shape {shape.name}: {e}")
             return None
 
-    def _parse_basic_shape(self, shape: Any, position: DSLPosition) -> DSLShape:
+    def _parse_basic_shape(self, shape: Any, position: DSLPosition, slide: Any = None) -> DSLShape:
         """Parse a basic shape (text box, auto shape, etc.)."""
         shape_type = self._determine_shape_type(shape)
 
         text_frame = None
         if shape.has_text_frame:
-            text_frame = self._parse_text_frame(shape.text_frame)
+            text_frame = self._parse_text_frame(shape.text_frame, shape=shape, slide=slide)
 
         fill_color = self._parse_fill_color(shape)
         line_color = self._parse_line_color(shape)
@@ -181,10 +182,16 @@ class PPTXParser:
             hidden=False
         )
 
-    def _parse_text_frame(self, text_frame: Any) -> DSLTextFrame:
-        """Parse text frame with paragraphs."""
-        paragraphs = [self._parse_paragraph(p) for p in text_frame.paragraphs]
-
+    def _parse_text_frame(self, text_frame: Any, shape: Any = None, slide: Any = None) -> DSLTextFrame:
+        """Parse text frame with paragraphs. If shape is a placeholder (e.g. ctrTitle), use its default alignment when paragraph has no algn."""
+        default_alignment = self._get_placeholder_default_alignment(shape)
+        paragraphs = [
+            self._parse_paragraph(p, default_alignment=default_alignment, shape=shape, slide=slide)
+            for p in text_frame.paragraphs
+        ]
+        vertical_anchor = self._parse_vertical_anchor(
+            getattr(text_frame, 'vertical_anchor', None)
+        )
         return DSLTextFrame(
             paragraphs=paragraphs,
             margin_left=text_frame.margin_left if text_frame.margin_left else 0,
@@ -192,12 +199,44 @@ class PPTXParser:
             margin_top=text_frame.margin_top if text_frame.margin_top else 0,
             margin_bottom=text_frame.margin_bottom if text_frame.margin_bottom else 0,
             word_wrap=text_frame.word_wrap,
-            auto_size=text_frame.auto_size != 0
+            auto_size=text_frame.auto_size != 0,
+            vertical_anchor=vertical_anchor,
         )
 
-    def _parse_paragraph(self, paragraph: Any) -> DSLParagraph:
-        """Parse paragraph with runs."""
-        runs = [self._parse_run(run) for run in paragraph.runs]
+    def _parse_vertical_anchor(self, anchor: Any) -> Optional[str]:
+        """Parse vertical_anchor to 'top' | 'middle' | 'bottom'."""
+        if anchor is None:
+            return None
+        s = str(anchor).strip().lower()
+        if 'middle' in s or 'ctr' in s or 'center' in s:
+            return 'middle'
+        if 'bottom' in s:
+            return 'bottom'
+        if 'top' in s:
+            return 'top'
+        return None
+
+    def _get_placeholder_default_alignment(self, shape: Any) -> Optional[TextAlignment]:
+        """For center-title placeholder, default to center when slide XML has no algn."""
+        if shape is None or not getattr(shape, 'is_placeholder', False):
+            return None
+        try:
+            ph_type = getattr(shape.placeholder_format, 'type', None)
+            if ph_type == PP_PLACEHOLDER.CENTER_TITLE:
+                return TextAlignment.CENTER
+        except Exception:
+            pass
+        return None
+
+    def _parse_paragraph(
+        self,
+        paragraph: Any,
+        default_alignment: Optional[TextAlignment] = None,
+        shape: Any = None,
+        slide: Any = None,
+    ) -> DSLParagraph:
+        """Parse paragraph with runs. When paragraph.alignment is None (inherited), use default_alignment e.g. for ctrTitle."""
+        runs = [self._parse_run(run, paragraph, shape=shape, slide=slide) for run in paragraph.runs]
 
         alignment_map = {
             PP_ALIGN.LEFT: TextAlignment.LEFT,
@@ -205,24 +244,110 @@ class PPTXParser:
             PP_ALIGN.RIGHT: TextAlignment.RIGHT,
             PP_ALIGN.JUSTIFY: TextAlignment.JUSTIFY,
         }
+        alignment = alignment_map.get(paragraph.alignment, default_alignment or TextAlignment.LEFT)
 
         return DSLParagraph(
             runs=runs,
-            alignment=alignment_map.get(paragraph.alignment, TextAlignment.LEFT),
+            alignment=alignment,
             level=paragraph.level,
             space_before=paragraph.space_before.pt if paragraph.space_before else 0.0,
             space_after=paragraph.space_after.pt if paragraph.space_after else 0.0,
             line_spacing=paragraph.line_spacing if paragraph.line_spacing else 1.0
         )
 
-    def _parse_run(self, run: Any) -> DSLRun:
-        """Parse text run with formatting."""
+    def _get_effective_font_bool(
+        self, run: Any, paragraph: Any, attr: str, shape: Any = None, slide: Any = None
+    ) -> bool:
+        """Resolve bold/italic from run, paragraph defRPr, lstStyle lvl defRPr, or layout placeholder defRPr."""
+        # 1) Run's rPr (read-only)
+        if hasattr(run, "_r"):
+            rpr_el = run._r.find(qn("a:rPr"))
+            if rpr_el is not None:
+                val = rpr_el.get(attr)
+                if val is not None:
+                    return val in ("1", "true", "True")
+        # 2) Paragraph's pPr.defRPr (read-only)
+        if hasattr(paragraph, "_p"):
+            pPr = paragraph._p.find(qn("a:pPr"))
+            if pPr is not None:
+                defRPr = pPr.find(qn("a:defRPr"))
+                if defRPr is not None:
+                    val = defRPr.get(attr)
+                    if val is not None:
+                        return val in ("1", "true", "True")
+            # 3) txBody lstStyle lvlNpPr.defRPr (paragraph level 0 -> lvl1pPr)
+            level = getattr(paragraph, "level", 0)
+            tx_body = getattr(paragraph, "parent", None) and getattr(paragraph.parent, "_txBody", None)
+            if tx_body is not None:
+                lst_style = tx_body.find(qn("a:lstStyle"))
+                if lst_style is not None:
+                    lvl_idx = min(level + 1, 9)
+                    lvl_pr = lst_style.find(qn(f"a:lvl{lvl_idx}pPr"))
+                    if lvl_pr is not None:
+                        def_r_pr = lvl_pr.find(qn("a:defRPr"))
+                        if def_r_pr is not None:
+                            val = def_r_pr.get(attr)
+                            if val is not None:
+                                return val in ("1", "true", "True")
+        # 4) Layout placeholder: 若当前 shape 是占位符，从 slide layout 同类型占位符取 defRPr
+        if attr == "b" and shape is not None and slide is not None and getattr(shape, "is_placeholder", False):
+            try:
+                layout = slide.slide_layout
+                ph_type = getattr(shape.placeholder_format, "type", None)
+                if ph_type is not None and layout is not None:
+                    for lo_shape in layout.shapes:
+                        if not getattr(lo_shape, "is_placeholder", False):
+                            continue
+                        if getattr(lo_shape.placeholder_format, "type", None) != ph_type:
+                            continue
+                        if not getattr(lo_shape, "has_text_frame", False):
+                            continue
+                        tx = getattr(lo_shape, "_txBody", None) or getattr(lo_shape.text_frame, "_txBody", None)
+                        if tx is None:
+                            continue
+                        lst = tx.find(qn("a:lstStyle"))
+                        if lst is None:
+                            continue
+                        lvl1 = lst.find(qn("a:lvl1pPr"))
+                        if lvl1 is not None:
+                            def_r = lvl1.find(qn("a:defRPr"))
+                            if def_r is not None:
+                                val = def_r.get(attr)
+                                if val is not None:
+                                    return val in ("1", "true", "True")
+                        break
+            except Exception:
+                pass
+        return False
+
+    # 常见节标题：XML 中常无显式 b="1"，按惯例视为加粗（仅当占位符且段落单 run 时应用）
+    _SECTION_HEADER_TITLES = frozenset({
+        "background", "table reasoning", "introduction", "related work", "method", "methods",
+        "experiments", "results", "conclusion", "references", "abstract", "overview",
+        "preliminaries", "approach", "framework", "discussion", "summary",
+    })
+
+    def _parse_run(self, run: Any, paragraph: Any = None, shape: Any = None, slide: Any = None) -> DSLRun:
+        """Parse text run with formatting. Resolves bold/italic from run, paragraph defRPr, lstStyle, or layout."""
+        bold = run.font.bold if run.font.bold is not None else (
+            self._get_effective_font_bool(run, paragraph, "b", shape=shape, slide=slide) if paragraph is not None else False
+        )
+        italic = run.font.italic if run.font.italic is not None else (
+            self._get_effective_font_bool(run, paragraph, "i", shape=shape, slide=slide) if paragraph is not None else False
+        )
+        # 启发式：段落仅含单 run 且内容为常见节标题时视为加粗（如 Background、Table Reasoning）
+        if not bold and paragraph is not None:
+            runs = list(paragraph.runs)
+            if len(runs) == 1 and run.text and run.text.strip().lower() in self._SECTION_HEADER_TITLES:
+                bold = True
+        # Underline in OOXML is an enum (e.g. "sng"), not a boolean; we only resolve b/i from defRPr
+        underline = bool(run.font.underline) if run.font.underline is not None else False
         font = DSLFont(
             name=run.font.name or "Calibri",
             size=run.font.size.pt if run.font.size else 18.0,
-            bold=run.font.bold or False,
-            italic=run.font.italic or False,
-            underline=run.font.underline or False,
+            bold=bold,
+            italic=italic,
+            underline=underline,
             color=self._parse_font_color(run.font)
         )
 
@@ -294,7 +419,7 @@ class PPTXParser:
             return None
         return (cx, cy)
 
-    def _parse_group_shape(self, shape: Any, position: DSLPosition) -> DSLGroupShape:
+    def _parse_group_shape(self, shape: Any, position: DSLPosition, slide: Any = None) -> DSLGroupShape:
         """Parse group shape with recursive child parsing."""
         base_shape = self._parse_basic_shape(shape, position)
         base_shape.shape_type = ShapeType.GROUP
@@ -305,7 +430,7 @@ class PPTXParser:
         # Recursively parse child shapes with position relative to group's chOff
         child_shapes = []
         for child_shape in shape.shapes:
-            parsed_child = self._parse_shape(child_shape, parent_chOff=ch_off)
+            parsed_child = self._parse_shape(child_shape, parent_chOff=ch_off, slide=slide)
             if parsed_child:
                 child_shapes.append(parsed_child)
 

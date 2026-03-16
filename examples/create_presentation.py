@@ -79,7 +79,7 @@ dsl_data = {
                                         "font": {
                                             "name": "Calibri",
                                             "size": 24.0,
-                                            "bold": False,
+                                            "bold": True,
                                             "italic": False,
                                             "underline": False
                                         }
@@ -94,7 +94,8 @@ dsl_data = {
                                         "text": "• Parse PPTX to JSON/YAML",
                                         "font": {
                                             "name": "Calibri",
-                                            "size": 18.0
+                                            "size": 18.0,
+                                            "bold": True
                                         }
                                     }
                                 ],
@@ -108,7 +109,8 @@ dsl_data = {
                                         "text": "• Build PPTX from JSON/YAML",
                                         "font": {
                                             "name": "Calibri",
-                                            "size": 18.0
+                                            "size": 18.0,
+                                            "bold": True
                                         }
                                     }
                                 ],
@@ -121,7 +123,8 @@ dsl_data = {
                                         "text": "• Full fidelity conversion",
                                         "font": {
                                             "name": "Calibri",
-                                            "size": 18.0
+                                            "size": 18.0,
+                                            "bold": True
                                         }
                                     }
                                 ],

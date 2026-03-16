@@ -69,6 +69,7 @@ class DSLTextFrame:
     margin_bottom: int = 0  # EMU
     word_wrap: bool = True
     auto_size: bool = False
+    vertical_anchor: Optional[str] = None  # "top" | "middle" | "bottom", 垂直对齐（居中即 middle）
 
 
 @dataclass
